@@ -31,3 +31,12 @@ Unloading the client plugin MUST restore DSH default remote capability behavior 
 - **GIVEN** the client plugin wrapped `connection.isLoopback`
 - **WHEN** the plugin fiber unloads
 - **THEN** subsequent settings binds follow official loopback gating again
+
+### Requirement: Client module is prefetched before settings snapshot
+The package MUST declare `dsh.client.immediately` as `true` and `dsh.client.inject` MUST include `@deepseek-ai/dsh-client-connection`. The Web boot MUST prefetch this module before `ui-settings` snapshots `connection.isLoopback`.
+
+#### Scenario: Settings RPC is issued remotely
+- **GIVEN** the plugin is installed on a remote trusted-host Web profile
+- **WHEN** the browser loads Settings
+- **THEN** the client module wraps `isLoopback` before ui-settings binds persistence
+- **AND** the browser issues `settings.describe` instead of remaining in memory-only mode
