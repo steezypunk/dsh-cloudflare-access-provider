@@ -1,7 +1,7 @@
 allowBuilds:
   esbuild: true
 minimumReleaseAgeExclude:
-  - '@deepseek-ai/dsh-brand@0.2.0-rc.2'
-  - '@deepseek-ai/dsh-client-connection@0.2.0-rc.2'
-  - '@deepseek-ai/dsh-credentials@0.2.0-rc.2'
-  - '@deepseek-ai/dsh-host-webserver@0.2.0-rc.2'
+  - '@deepseek-ai/cordis@4.2.1'
+  - '@deepseek-ai/dsh-brand@0.3.0-rc.3'
+  - '@deepseek-ai/dsh-client-connection@0.3.0-rc.3'
+  - '@deepseek-ai/dsh-scope@0.3.0-rc.3'

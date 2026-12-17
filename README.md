@@ -1,93 +1,46 @@
 # dsh-cloudflare-access
 
-> **Fork note:** this is our maintained fork (`steezypunk/dsh-cloudflare-access`).
-> `main` diverges from upstream and carries the DSH `0.2.x` line plus
-> `dsh-superagent` gating. See [FORK.md](./FORK.md).
+Cloudflare Access authentication provider for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 0.3+.
 
-[简体中文](./README.zh-CN.md)
+This is a dual-face **Profile Bundle + Web Client** plugin. It does not replace Cloudflare Access or ship a login page, password store, MFA, session table, or Cloudflare API client. Identity stays in Cloudflare Access. The plugin registers an `AuthenticationProvider` with DSH Connection so a valid `Cf-Access-Jwt-Assertion` at the Origin selects an owner Peer for the request.
 
-Cloudflare Access JWT verification and remote privileged authorization for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness).
+## Requirements
 
-This is a dual-face **Profile Bundle + Web Client** plugin. It does **not** replace Cloudflare Access. Identity stays in Access. The plugin re-validates `Cf-Access-Jwt-Assertion` at the DSH Origin so Settings, Credentials, Agent Preset management, and model discovery can work from a remote hostname such as `https://dsh.example.com`.
+- DeepSeek Harness **0.3.0** line. Plugin `3.0.x` targets `0.3.0-rc.3` and peers `@deepseek-ai/dsh-client-connection` `^0.3.0-rc.3`, `@deepseek-ai/cordis` `~4.2.1`.
+- A DSH **Web** profile behind a Cloudflare Access application.
+- The Origin reachable only from Cloudflare Access or an equivalent trusted ingress.
 
-It does not ship a login page, password store, MFA, session table, or Cloudflare API client.
-
-Plugin **`2.2.x`** targets DeepSeek Harness **`0.2.2`** (peers `^0.2.2-rc.2`, `@deepseek-ai/cordis` `~4.1.0`): it wraps the DSH 0.2.2 `{ resource }` fallback seat and gates the dsh-superagent `/orchestrator` prefix. Plugin **`2.1.x`** covers the `0.2.1` line (live-tested on `0.2.1-rc.3` and `0.2.1-rc.4`). Plugin **`2.0.x`** covers the `0.2.0` line (fork branch) and upstream `0.1.5-alpha.1`. Plugin **`1.0.x`** is the line before DSH `0.1.2` (live-tested on `0.1.1-rc.2`). Do not assume other DSH releases work until the [compatibility matrix](#compatibility) is updated.
+Version `3.0.0` is a rewrite for the DSH 0.3 authentication provider architecture. It removes all DSH 0.2.x support, route wrapping, method allowlists, and monkey-patching.
 
 ## Architecture
 
-The plugin sits inside the DSH process. It does not replace Cloudflare Access or the Origin allowlist.
+DSH 0.3 moves credential verification into `ctx.connection.authentication`. Connection owns request-source checks (`Host`, `Origin`, `sec-fetch-site`, `trustedHosts`) and asks registered providers for a live Peer. WebServer uses the selected Peer for both HTTP routes and WebSocket upgrades.
 
-![Deployment model](./docs/assets/archify/deployment.svg)
+This plugin:
 
-```text
-Internet → Cloudflare Access → Cloudflare Proxy
-       → Origin allowlist → reverse proxy → DSH → this plugin
-```
+- exports `inject = ['connection', 'connection.authentication']`
+- creates one shared owner Peer with `ctx.connection.createPeer({ principal: { kind: 'owner' } })`
+- registers `{ authenticate(request) }` and returns that Peer when `Cf-Access-Jwt-Assertion` verifies
+- returns `undefined` when the header is absent or invalid, so DSH's built-in Token provider can authenticate loopback or Cookie sessions
+- throws when the JWKS cache is unavailable and no verification is possible, so Connection returns 503 if no other provider succeeds
 
-The Web client only enables capability (`connection.isLoopback`). Authorization stays on the Origin server.
+`authenticate()` is synchronous. The plugin prefetches and caches the Cloudflare JWKS, verifies the compact JWT synchronously with `node:crypto` (RSA, RSA-PSS, ECDSA, EdDSA), and refreshes keys in the background every 10 minutes. An unknown `kid` triggers a background refresh with a 30-second cooldown. A failed refresh keeps the previous keys.
 
-![Client vs Server](./docs/assets/archify/client-server.svg)
-
-Interactive figures (theme switch, guided views, SVG/PNG export): [deployment](./docs/assets/archify/deployment.html), [request path](./docs/assets/archify/privileged-request.html), [client vs server](./docs/assets/archify/client-server.html), [config](./docs/assets/archify/config-precedence.html). Notes: [`docs/diagrams.md`](./docs/diagrams.md).
-
-## Quick start
-
-1. Use a DeepSeek Harness **Web** profile. Pin `--trusted-host` to the public hostname.
-2. Put that origin behind a Cloudflare Access application.
-3. Install and restart:
-
-```sh
-dsh plugin --profile web add dsh-cloudflare-access
-```
-
-4. Lock the trust root (recommended in production):
-
-```sh
-export DSH_CF_ACCESS_TEAM_DOMAIN=https://example.cloudflareaccess.com
-export DSH_CF_ACCESS_AUDIENCES=your-access-application-aud
-```
-
-5. Open the site through Access and hard-refresh once, then load Settings. A valid `Cf-Access-Jwt-Assertion` at Origin replaces DSH's launch-token cookie for remote Hosts. Loopback still needs the `?token=` URL printed by `dsh web`.
-
-Confirm the bundle with `dsh --profile web --dump-config`: a layer named `dsh-cloudflare-access` and a plugin row `id: cloudflare-access`.
-
-## Security model
-
-Remote privileged requests must pass **both**:
-
-1. DSH Host / Origin / `sec-fetch-site` checks (`--trusted-host` remains mandatory).
-2. A valid Cloudflare Access JWT (signature, `iss`, `aud`, expiry; about 30 seconds of clock skew is allowed).
-
-A valid JWT never authorizes an arbitrary Host or Origin. Loopback (`localhost` / `127.0.0.1` / `::1`) does not require a JWT, so `SSH Tunnel → localhost → DSH` keeps working. Remote privileged APIs always require a JWT in v2.0.
-
-Keep Origin reachable only from Cloudflare (or equivalent ingress). Installing this plugin is not a reason to put DSH on the public internet. Details: [SECURITY.md](./SECURITY.md).
-
-The gate covers the dsh-superagent management panel too. Its prefix (`/orchestrator`) is registered on the same loopback web server and exposes repository, account, policy, and prompt control with no authentication of its own, so a remote request on it is treated as privileged: the Host/Origin fence (`--trusted-host`) plus a valid Access JWT are required, while loopback is unchanged.
-
-![Remote privileged request path](./docs/assets/archify/privileged-request.svg)
-
-Host/Origin runs first. A valid JWT never rewrites Host to loopback. Privileged success goes to the original `/api` handler (DSH Remote). On a remote trusted host, a valid Access JWT also skips DSH's launch-token cookie. Missing or invalid JWT returns 401/403 and never enters the privileged implementation. Loopback does not read JWT and still uses the official DSH token/cookie.
-
-Forward `Host`, `Origin`, and `Cf-Access-Jwt-Assertion`. Do not strip the assertion header. Do not trust the `CF_Authorization` cookie.
+The Web client face only flips `connection.isLoopback` to `true` while mounted so remote Settings enable Host persistence. It does not read cookies, verify JWTs, or make authorization decisions. The server remains the authority. `dsh.client.immediately` is `true` so the module is prefetched before Settings reads `remote.$host.isLoopback`.
 
 ## Install
 
-Requires a **Web** profile. The package is on [npm](https://www.npmjs.com/package/dsh-cloudflare-access).
-
 ```sh
 dsh plugin --profile web add dsh-cloudflare-access
 ```
 
-Unreleased Git commit:
+Or pin a Git commit:
 
 ```sh
-dsh plugin --profile web add github:Luawig/dsh-cloudflare-access
+dsh plugin --profile web add github:steezypunk/dsh-cloudflare-access#<full-40-char-sha>
 ```
 
-The Git tree ships prebuilt `lib/index.js` and `lib/client.js`. A `github:` install uses those artifacts and does not need TypeScript or esbuild.
-
-Restart DSH. You do not edit `$DSH_HOME/profiles/web/cordis.patch.yml` by hand, and you do not patch DSH itself.
+The Git tree ships committed `lib/index.js` and `lib/client.js`, so installation does not need TypeScript or esbuild.
 
 Uninstall:
 
@@ -95,152 +48,92 @@ Uninstall:
 dsh plugin --profile web remove dsh-cloudflare-access
 ```
 
-After unload, this plugin's JWT wrap is gone. Restart if the running process still has the old fiber.
-
 ## Configure
 
-1. Put the DSH Web origin behind a Cloudflare Access application.
-2. Copy the application **Audience** (`aud`) and team domain, for example `https://example.cloudflareaccess.com` (a host without `https://` is accepted).
-3. Cloudflare injects `Cf-Access-Jwt-Assertion` on authenticated requests. That header is the only identity this plugin reads.
+Add the DSH public origin to a Cloudflare Access application and copy its **Audience** (`aud`) and team domain. Forward `Host`, `Origin`, and `Cf-Access-Jwt-Assertion` to DSH. Do not strip the assertion header and do not treat the `CF_Authorization` cookie as Origin identity.
 
-Issuer and JWKS URL are derived after the team domain is normalized to an http(s) origin (path is dropped):
-
-```text
-issuer  = <origin>
-JWKS    = <origin>/cdn-cgi/access/certs
-```
-
-You do not configure `issuer` or `jwksUrl`. Multiple audiences are supported.
-
-![Configuration precedence](./docs/assets/archify/config-precedence.svg)
-
-Pin team domain and audiences with environment variables in production. If a variable exists, even as an empty string, that field is locked and cannot be retargeted from a remote Settings session.
+Environment variables take precedence over Cordis config and lock that field:
 
 | Variable | Meaning |
 | --- | --- |
-| `DSH_CF_ACCESS_TEAM_DOMAIN` | Team domain / issuer |
-| `DSH_CF_ACCESS_AUDIENCES` | Comma-separated audiences |
-| `DSH_CF_ACCESS_ORDINARY_MODE` | `off` \| `optional` \| `required` |
+| `DSH_CF_ACCESS_TEAM_DOMAIN` | Team domain or issuer, for example `https://example.cloudflareaccess.com` (scheme is optional) |
+| `DSH_CF_ACCESS_AUDIENCES` | Comma-separated Access application audiences |
 
-```sh
-dsh --profile web --trusted-host dsh.example.com
+Issuer and JWKS URL are derived after the team domain is normalized to an HTTP(S) origin:
+
+```text
+issuer = <origin>
+JWKS   = <origin>/cdn-cgi/access/certs
 ```
 
-systemd:
-
-```ini
-[Service]
-Environment=DSH_CF_ACCESS_TEAM_DOMAIN=https://example.cloudflareaccess.com
-Environment=DSH_CF_ACCESS_AUDIENCES=your-access-application-aud
-Environment=DSH_CF_ACCESS_ORDINARY_MODE=off
-ExecStart=/usr/bin/dsh --profile web --trusted-host dsh.example.com
-```
-
-Cordis overlay (only used when the matching env var is unset):
+Profile overlay config is used when the matching environment variable is unset:
 
 ```yaml
 cloudflare:
   teamDomain: https://example.cloudflareaccess.com
   audiences:
     - your-access-application-aud
-auth:
-  ordinary: off
 ```
 
-Missing `teamDomain` or `audiences`: the plugin still starts, loopback is unchanged, remote privileged APIs are denied.
+Missing team domain or audiences does not prevent startup. The provider stays unconfigured and does not authenticate requests, so remote protected routes are refused unless another provider (such as DSH Token) accepts them.
 
-### Bind address (127.0.0.1 vs a concrete interface)
+## Run
 
-The listen address belongs to DSH, not to this plugin. The composed `webserver` row sets `host: ctx.webStartup.host ?? '127.0.0.1'`; this plugin only wraps `webServer.register*` and never opens a socket.
-
-DSH 0.2.1 rejects the wildcard address:
-
-```text
-error: host "0.0.0.0" is an unspecified (wildcard) address, which is not supported:
-bind one concrete IPv4 or IPv6 address of a local interface instead
-```
-
-For a container or VM whose tunnel lives in another network namespace, bind the box's concrete interface address and pass it to `dsh web`:
+Keep DSH's trusted-host fence enabled. `--trusted-host` still feeds the Connection `trustedHosts` list:
 
 ```sh
-dsh --profile web --trusted-host dsh.example.com --host 192.0.2.10
+dsh --profile web --trusted-host dsh.example.com
 ```
 
-Keep the `webserver` row's `host` on `ctx.webStartup.host`. A row override replaces the row's **whole** `config`, so restate `port` and compression:
+systemd example:
 
-```yaml
-# $DSH_HOME/cordis.patch.yml
-- id: webserver
-  config:
-    host: !!js ctx.webStartup.host ?? '127.0.0.1'
-    port: 3080
-    compression: gzip
-    compressionLevel: 1
-    compressionThresholdBytes: 1024
+```ini
+[Service]
+Environment=DSH_CF_ACCESS_TEAM_DOMAIN=https://example.cloudflareaccess.com
+Environment=DSH_CF_ACCESS_AUDIENCES=your-access-application-aud
+ExecStart=/usr/bin/dsh --profile web --trusted-host dsh.example.com
 ```
 
-The boxes `dsh-web` wrapper computes the first non-loopback IPv4 and passes `--host` for you, keeping the published port reachable from a tunnel container.
+The listen address belongs to DSH's `webserver` row. DSH rejects an unspecified address such as `0.0.0.0`; use a concrete interface address and keep the Origin behind Cloudflare.
 
-A concrete interface bind exposes DSH on that address. Keep the origin reachable only from Cloudflare or your proxy, and set `DSH_CF_ACCESS_ORDINARY_MODE=required` so a valid JWT is mandatory for every remote `/api` call. Loopback callers still skip the JWT but keep needing DSH's own token/cookie. A tunnel that shares DSH's namespace can keep `127.0.0.1:3080` and needs none of this.
+Confirm the bundle is composed:
 
-## Ordinary API modes
+```sh
+dsh --profile web --dump-config
+```
 
-`auth.ordinary` applies only to **remote non-privileged** APIs, including `/api/remote.mux`. Loopback ignores it. Host/Origin always runs first.
+The output should show the `dsh-cloudflare-access` bundle layer and the row `id: cloudflare-access`.
 
-| Mode | No JWT | Valid JWT | Invalid JWT |
-| --- | --- | --- | --- |
-| `off` (default) | DSH original policy | ignored | ignored |
-| `optional` | DSH original policy | allow | deny |
-| `required` | deny | allow | deny |
+## Security model
 
-Privileged remote APIs always require a valid JWT, regardless of this setting.
+A remote request must pass both:
 
-## Troubleshooting
+1. DSH Connection's Host/Origin/Fetch-Metadata source fence and configured `trustedHosts`.
+2. A valid Cloudflare Access JWT: signature, `iss`, `aud`, `exp`, and optional `nbf`, with 30 seconds of clock skew.
 
-| Symptom | Check |
-| --- | --- |
-| Remote Settings still unavailable | Access must sit in front of the site; hard-refresh so the client module loads before Settings; confirm `Cf-Access-Jwt-Assertion` reaches Origin. |
-| Settings UI never calls `settings/describe` | This package sets `dsh.client.immediately: true`. Reinstall if an older tarball omitted that. |
-| 401 on `settings/*` | Access header missing or not forwarded. Inspect reverse-proxy forwarding of `Cf-Access-Jwt-Assertion`. Loopback still needs the `?token=` URL printed by `dsh web`. |
-| 403 on `settings/*` | Invalid `iss`/`aud`/signature/expiry, unconfigured plugin, Host/Origin mismatch, or Origin clock more than ~30s off. |
-| Events WebSocket fails when `ordinary=required` | `/api/remote.mux` follows the ordinary policy. Missing JWT → 401; invalid JWT → 403. |
-| Loopback Settings broken | Unload the plugin; loopback must not require JWT. File a bug if it does. |
-| JWKS / key rotation failures | Origin must reach `https://<team>/cdn-cgi/access/certs`. No config change after Cloudflare rotates keys. |
-| Logs | Categories only (`expired`, `invalid_signature`, `issuer_mismatch`, `audience_mismatch`, `missing_token`, `jwks_unavailable`, `unconfigured`). Tokens are never logged. |
+A valid JWT never authorizes an arbitrary Host or Origin. Loopback requests without a valid JWT fall through to DSH's official Token launch-token/Cookie flow, so `SSH tunnel -> localhost -> DSH` keeps working. A valid Access JWT selects an owner Peer, which DSH RemoteAccess treats as the Host owner across HTTP and WebSocket streams.
 
-This plugin does not authorize `host.pickDirectory` or `host.openPath`. Some native-host UI may still appear.
+Keep the Origin reachable only from Cloudflare. Installing this plugin is not a reason to expose DSH directly to the public internet. Logs record only failure categories such as `expired`, `invalid_signature`, or `audience_mismatch`, never token, header, cookie, or credential material.
 
 ## Compatibility
 
-| Plugin | DSH | Status |
+| Plugin | DSH | Peers |
 | --- | --- | --- |
-| 1.0.x | 0.1.1-rc.2（0.1.2 之前） | Live-tested (Web profile, remote Settings / Credentials). `apiProxy` + privileged pin. Not compatible with DSH 0.1.2+. |
-| 2.2.x | 0.2.2-rc.2 | Targets the 0.2.2 line: the `{ resource }` fallback seat and any resource-answered gated route are wrapped, and the dsh-superagent `/orchestrator` prefix is gated. Unit/integration tests; run-boxes consumes it on 0.2.2-rc.2. |
-| 2.1.x | 0.2.1-rc.3 / 0.2.1-rc.4 | Live-tested with a real Cloudflare Access JWT on a Web profile: remote `/api/settings/describe` 200, missing 401, invalid 403. |
-| 2.0.x | 0.1.5-alpha.1; fork branch `dsh-0.2.0-rc.2` covers 0.2.0 | Live-tested on a Web profile behind Cloudflare Access (remote Settings without DSH `?token=`). Unit/integration tests. CI does not start a DSH process. |
+| `3.0.x` | `0.3.0-rc.3` target, `0.3.x` line | `@deepseek-ai/dsh-client-connection` `^0.3.0-rc.3`, `@deepseek-ai/cordis` `~4.2.1` |
 
-Do not assume newer DSH releases work until this matrix is updated.
+Other DSH releases are not claimed until the matrix is updated after verification.
 
-## Develop
+## Development
 
 ```sh
 pnpm install
 pnpm test
 pnpm typecheck
+pnpm build
 pnpm pack:check
 ```
 
-After source changes, run `pnpm build` so committed `lib/` matches `src/`. CI rebuilds `lib/` and fails if the tree drifts.
-
-```sh
-dsh plugin --profile web add ./
-```
-
-Plugin packaging follows [dsh.pub/develop-plugin.md](https://dsh.pub/develop-plugin.md). This repository is not claiming a dsh.pub listing or a security audit.
-
-### Maintainers
-
-Dependabot updates npm and GitHub Actions weekly. When publishing from GitHub Actions, use `npm publish --access public --provenance` with `id-token: write`. v0.1.0 and v1.0.0 were published without provenance.
+`pnpm build` regenerates `lib/index.js`, declarations, and the browser factory `lib/client.js`. Commit `lib/` with source changes; CI checks that it matches a fresh build.
 
 ## License
 

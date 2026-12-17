@@ -1,14 +1,13 @@
 /**
  * Browser capability enablement.
- * Wraps connection.isLoopback so remote Settings try Host persistence.
+ * Wraps connection.isLoopback so remote Settings enable Host persistence.
  * Does not verify JWT or cookies. Server remains the authority.
  *
  * `dsh.client.immediately` must be true: the Web boot prefetches those
- * bundles before `loader.create`. Without it this module arrives after
- * ui-settings has already snapshotted remote.$host.isLoopback=false
- * (copied from connection.isLoopback) into memory mode and never issues
- * settings/describe. inject connection so apply() runs after the handle
- * exists and before ui-settings (which also waits for remote).
+ * bundles before `loader.create`. Without it this module can arrive after
+ * ui-settings-general has already read remote.$host.isLoopback=false into
+ * memory mode and never issues settings/describe. inject connection so
+ * apply() runs after the handle exists and before Settings reads it.
  */
 export interface ConnectionHandleLike {
   isLoopback: boolean

@@ -1,219 +1,177 @@
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
-import { exportJWK, generateKeyPair, SignJWT, type CryptoKey, type JWK, type JWTPayload } from 'jose'
-import { createJwtVerifier, CLOCK_TOLERANCE_SECONDS, type JwtVerifier } from '../src/server/cloudflare-jwt.ts'
-import { resolveConfig } from '../src/config.ts'
+import { describe, expect, it, vi } from 'vitest'
+import {
+  createJwtVerifier,
+  readAccessJwt,
+  JWT_HEADER,
+} from '../src/jwt.ts'
+import type { PluginConfig } from '../src/config.ts'
+import {
+  AUDIENCE,
+  NOW_MS,
+  NOW_SECONDS,
+  TEAM_DOMAIN,
+  ecKey,
+  jwks,
+  rsaKey,
+  signJwt,
+  validClaims,
+} from './jwt-fixture.ts'
 
-const TEAM = 'https://example.cloudflareaccess.com'
-const AUD_A = 'audience-a'
-const AUD_B = 'audience-b'
-
-async function listen(handler: (req: IncomingMessage, res: ServerResponse) => void): Promise<{ url: string, server: Server }> {
-  const server = createServer(handler)
-  await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', () => { resolve() }) })
-  const address = server.address()
-  if (address === null || typeof address === 'string') throw new Error('expected tcp address')
-  return { url: `http://127.0.0.1:${String(address.port)}/cdn-cgi/access/certs`, server }
-}
-
-function pluginConfig(issuer: string, audiences: string[]) {
+function configured(overrides: Partial<PluginConfig> = {}): PluginConfig {
   return {
-    teamDomain: issuer,
-    audiences,
-    ordinary: 'off' as const,
-    envLocked: { teamDomain: false, audiences: false, ordinary: false },
+    teamDomain: TEAM_DOMAIN,
+    audiences: [AUDIENCE],
+    envLocked: { teamDomain: false, audiences: false },
+    ...overrides,
   }
 }
 
-async function withLocalJwks(
-  keys: JWK[],
-  audiences: string[],
-  run: (input: { verifier: JwtVerifier, issuer: string }) => Promise<void>,
-): Promise<void> {
-  const { url, server } = await listen((_req, res) => {
-    res.writeHead(200, { 'content-type': 'application/json' })
-    res.end(JSON.stringify({ keys }))
-  })
-  try {
-    const issuer = url.replace('/cdn-cgi/access/certs', '')
-    const verifier = createJwtVerifier(pluginConfig(issuer, audiences), { jwks: { cooldownDuration: 0 } })
-    await run({ verifier, issuer })
-  } finally {
-    server.close()
+describe('synchronous Cloudflare Access JWT verifier', () => {
+  const rsa = rsaKey()
+  const ec = ecKey()
+
+  function verifierWith(...keys: ReturnType<typeof rsaKey>[]) {
+    return createJwtVerifier(configured(), {
+      now: () => NOW_MS,
+      initialJwks: jwks(...keys),
+    })
   }
-}
 
-async function signAccessToken(
-  privateKey: CryptoKey,
-  issuer: string,
-  audience: string | undefined,
-  claims: { exp?: number | string, nbf?: number } = {},
-): Promise<string> {
-  const payload: JWTPayload = {}
-  let token = new SignJWT(payload)
-    .setProtectedHeader({ alg: 'RS256', kid: 'key-1' })
-    .setIssuedAt()
-    .setIssuer(issuer)
-  if (audience !== undefined) token = token.setAudience(audience)
-  if (claims.nbf !== undefined) token = token.setNotBefore(claims.nbf)
-  return token.setExpirationTime(claims.exp ?? '5m').sign(privateKey)
-}
-
-describe('Cloudflare Access JWT', () => {
-  let privateKey: CryptoKey
-  let publicJwk: JWK
-
-  beforeAll(async () => {
-    const pair = await generateKeyPair('RS256', { extractable: true })
-    privateKey = pair.privateKey
-    publicJwk = await exportJWK(pair.publicKey)
-    publicJwk.kid = 'key-1'
-    publicJwk.use = 'sig'
-    publicJwk.alg = 'RS256'
+  it('accepts a valid RS256 token and reports the matched audience', () => {
+    const result = verifierWith(rsa).verify(signJwt(rsa, validClaims()))
+    expect(result).toEqual({ outcome: 'valid', reason: null, audienceMatched: AUDIENCE })
   })
 
-  it('accepts a valid JWT', async () => {
-    await withLocalJwks([publicJwk], [AUD_A], async ({ verifier, issuer }) => {
-      const token = await signAccessToken(privateKey, issuer, AUD_A)
-      const result = await verifier.verify({ 'cf-access-jwt-assertion': token })
-      expect(result.outcome).toBe('valid')
+  it('accepts a valid ES256 token and an array audience', () => {
+    const token = signJwt(ec, validClaims({ aud: ['other-aud', AUDIENCE] }))
+    const result = verifierWith(ec).verify(token)
+    expect(result).toEqual({ outcome: 'valid', reason: null, audienceMatched: AUDIENCE })
+  })
+
+  it('rejects a wrong signature', () => {
+    const other = rsaKey('other')
+    const token = signJwt(other, validClaims())
+    expect(verifierWith(rsa).verify(token)).toMatchObject({ outcome: 'invalid', reason: 'invalid_signature' })
+  })
+
+  it('rejects a tampered payload', () => {
+    const token = signJwt(rsa, validClaims())
+    const [header, , signature] = token.split('.') as [string, string, string]
+    const tampered = Buffer.from(JSON.stringify(validClaims({ sub: 'attacker' }))).toString('base64url')
+    expect(verifierWith(rsa).verify(`${header}.${tampered}.${signature}`))
+      .toMatchObject({ outcome: 'invalid', reason: 'invalid_signature' })
+  })
+
+  it('applies 30 seconds of clock tolerance to exp and nbf', () => {
+    const verifier = verifierWith(rsa)
+    expect(verifier.verify(signJwt(rsa, validClaims({ exp: NOW_SECONDS - 20 }))).outcome).toBe('valid')
+    expect(verifier.verify(signJwt(rsa, validClaims({ exp: NOW_SECONDS - 31 }))))
+      .toMatchObject({ outcome: 'invalid', reason: 'expired' })
+    expect(verifier.verify(signJwt(rsa, validClaims({ nbf: NOW_SECONDS + 20 }))).outcome).toBe('valid')
+    expect(verifier.verify(signJwt(rsa, validClaims({ nbf: NOW_SECONDS + 31 }))))
+      .toMatchObject({ outcome: 'invalid', reason: 'malformed' })
+  })
+
+  it('rejects issuer and audience mismatches', () => {
+    const verifier = verifierWith(rsa)
+    expect(verifier.verify(signJwt(rsa, validClaims({ iss: 'https://other.cloudflareaccess.com' }))))
+      .toMatchObject({ outcome: 'invalid', reason: 'issuer_mismatch' })
+    expect(verifier.verify(signJwt(rsa, validClaims({ aud: 'another-aud' }))))
+      .toMatchObject({ outcome: 'invalid', reason: 'audience_mismatch' })
+  })
+
+  it('rejects malformed tokens and disallowed algorithms', () => {
+    const verifier = verifierWith(rsa)
+    expect(verifier.verify('')).toMatchObject({ outcome: 'missing', reason: 'missing_token' })
+    expect(verifier.verify('not-a-jwt')).toMatchObject({ outcome: 'invalid', reason: 'malformed' })
+    expect(verifier.verify('a.b.c')).toMatchObject({ outcome: 'invalid', reason: 'malformed' })
+    const unsigned = [
+      Buffer.from(JSON.stringify({ alg: 'none', kid: rsa.kid })).toString('base64url'),
+      Buffer.from(JSON.stringify(validClaims())).toString('base64url'),
+      'c2ln',
+    ].join('.')
+    expect(verifier.verify(unsigned)).toMatchObject({ outcome: 'invalid', reason: 'malformed' })
+    expect(verifier.verify(signJwt(rsa, validClaims({ exp: undefined }))))
+      .toMatchObject({ outcome: 'invalid', reason: 'malformed' })
+  })
+
+  it('returns unconfigured when team domain or audiences are missing', () => {
+    const verifier = createJwtVerifier(configured({ teamDomain: null }), {
+      now: () => NOW_MS,
+      initialJwks: jwks(rsa),
+    })
+    expect(verifier.verify(signJwt(rsa, validClaims()))).toMatchObject({
+      outcome: 'invalid',
+      reason: 'unconfigured',
     })
   })
 
-  it('rejects an expired JWT', async () => {
-    await withLocalJwks([publicJwk], [AUD_A], async ({ verifier, issuer }) => {
-      const token = await signAccessToken(privateKey, issuer, AUD_A, {
-        exp: Math.floor(Date.now() / 1000) - 60,
-      })
-      const result = await verifier.verify({ 'cf-access-jwt-assertion': token })
-      expect(result.outcome).toBe('invalid')
-      expect(result.reason).toBe('expired')
-    })
-  })
-
-  it('accepts a JWT within the clock-skew tolerance', async () => {
-    await withLocalJwks([publicJwk], [AUD_A], async ({ verifier, issuer }) => {
-      const token = await signAccessToken(privateKey, issuer, AUD_A, {
-        exp: Math.floor(Date.now() / 1000) - Math.min(5, CLOCK_TOLERANCE_SECONDS - 1),
-      })
-      const result = await verifier.verify({ 'cf-access-jwt-assertion': token })
-      expect(result.outcome).toBe('valid')
-    })
-  })
-
-  it('rejects an invalid signature', async () => {
-    const other = await generateKeyPair('RS256', { extractable: true })
-    await withLocalJwks([publicJwk], [AUD_A], async ({ verifier, issuer }) => {
-      const token = await signAccessToken(other.privateKey, issuer, AUD_A)
-      const result = await verifier.verify({ 'cf-access-jwt-assertion': token })
-      expect(result.outcome).toBe('invalid')
-      expect(result.reason).toBe('invalid_signature')
-    })
-  })
-
-  it('rejects a wrong issuer', async () => {
-    await withLocalJwks([publicJwk], [AUD_A], async ({ verifier }) => {
-      const token = await signAccessToken(privateKey, 'https://attacker.example', AUD_A)
-      const result = await verifier.verify({ 'cf-access-jwt-assertion': token })
-      expect(result.outcome).toBe('invalid')
-      expect(result.reason).toBe('issuer_mismatch')
-    })
-  })
-
-  it('rejects a wrong audience', async () => {
-    await withLocalJwks([publicJwk], [AUD_A], async ({ verifier, issuer }) => {
-      const token = await signAccessToken(privateKey, issuer, 'other-aud')
-      const result = await verifier.verify({ 'cf-access-jwt-assertion': token })
-      expect(result.outcome).toBe('invalid')
-      expect(result.reason).toBe('audience_mismatch')
-    })
-  })
-
-  it('rejects a missing audience', async () => {
-    await withLocalJwks([publicJwk], [AUD_A], async ({ verifier, issuer }) => {
-      const token = await signAccessToken(privateKey, issuer, undefined)
-      const result = await verifier.verify({ 'cf-access-jwt-assertion': token })
-      expect(result.outcome).toBe('invalid')
-      expect(result.reason).toBe('audience_mismatch')
-    })
-  })
-
-  it('accepts a token that matches one of multiple audiences', async () => {
-    await withLocalJwks([publicJwk], [AUD_A, AUD_B], async ({ verifier, issuer }) => {
-      const token = await signAccessToken(privateKey, issuer, AUD_B)
-      const result = await verifier.verify({ 'cf-access-jwt-assertion': token })
-      expect(result.outcome).toBe('valid')
-    })
-  })
-
-  it('refreshes JWKS on unknown kid', async () => {
-    let generation = 0
-    const { url, server } = await listen((_req, res) => {
-      generation += 1
-      const keys = generation === 1 ? [{ ...publicJwk, kid: 'old-key' }] : [publicJwk]
-      res.writeHead(200, { 'content-type': 'application/json' })
-      res.end(JSON.stringify({ keys }))
-    })
-    try {
-      const issuer = url.replace('/cdn-cgi/access/certs', '')
-      const verifier = createJwtVerifier(pluginConfig(issuer, [AUD_A]), { jwks: { cooldownDuration: 0 } })
-      const token = await signAccessToken(privateKey, issuer, AUD_A)
-      const result = await verifier.verify({ 'cf-access-jwt-assertion': token })
-      expect(result.outcome).toBe('valid')
-      expect(generation).toBeGreaterThanOrEqual(2)
-    } finally {
-      server.close()
-    }
-  })
-
-  it('fails closed when JWKS is unavailable', async () => {
-    const verifier = createJwtVerifier(pluginConfig('http://127.0.0.1:1', [AUD_A]))
-    const token = await signAccessToken(privateKey, 'http://127.0.0.1:1', AUD_A)
-    const result = await verifier.verify({ 'cf-access-jwt-assertion': token })
-    expect(result.outcome).toBe('invalid')
-    expect(result.reason).toBe('jwks_unavailable')
-  })
-
-  it('ignores CF_Authorization cookies', async () => {
-    const verifier = createJwtVerifier(resolveConfig({
-      cloudflare: { teamDomain: TEAM, audiences: [AUD_A] },
+  it('fetches JWKS on refresh and verifies afterwards', async () => {
+    const fetchMock = vi.fn(async (_input: string | URL | Request, _init?: RequestInit) => new Response(JSON.stringify(jwks(rsa)), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
     }))
-    const result = await verifier.verify({
-      cookie: 'CF_Authorization=not-a-jwt',
+    const verifier = createJwtVerifier(configured(), { now: () => NOW_MS, fetch: fetchMock })
+    expect(verifier.verify(signJwt(rsa, validClaims()))).toMatchObject({
+      outcome: 'invalid',
+      reason: 'jwks_unavailable',
     })
-    expect(result.outcome).toBe('missing')
-    expect(result.reason).toBe('missing_token')
+    await vi.waitFor(() => { expect(fetchMock).toHaveBeenCalledTimes(1) })
+    await verifier.refresh()
+    expect(verifier.verify(signJwt(rsa, validClaims()))).toEqual({
+      outcome: 'valid',
+      reason: null,
+      audienceMatched: AUDIENCE,
+    })
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(`${TEAM_DOMAIN}/cdn-cgi/access/certs`)
   })
 
-  it('returns unconfigured without a team domain', async () => {
-    const verifier = createJwtVerifier(resolveConfig({}))
-    const result = await verifier.verify({ 'cf-access-jwt-assertion': 'a.b.c' })
-    expect(result.reason).toBe('unconfigured')
-  })
-
-  it('rejects an unsigned JWT', async () => {
-    await withLocalJwks([publicJwk], [AUD_A], async ({ verifier, issuer }) => {
-      const header = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url')
-      const payload = Buffer.from(JSON.stringify({
-        iss: issuer,
-        aud: AUD_A,
-        exp: Math.floor(Date.now() / 1000) + 300,
-      })).toString('base64url')
-      const result = await verifier.verify({
-        'cf-access-jwt-assertion': `${header}.${payload}.`,
-      })
-      expect(result.outcome).toBe('invalid')
-      expect(result.reason).not.toBeNull()
+  it('refreshes in the background on an unknown key id', async () => {
+    const rotated = rsaKey('rsa-2')
+    let now = NOW_MS
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify(jwks(rsa, rotated)), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    }))
+    const verifier = createJwtVerifier(configured(), {
+      now: () => now,
+      fetch: fetchMock,
+      initialJwks: jwks(rsa),
+    })
+    now += 31_000
+    expect(verifier.verify(signJwt(rotated, validClaims()))).toMatchObject({
+      outcome: 'invalid',
+      reason: 'invalid_signature',
+    })
+    await vi.waitFor(() => { expect(fetchMock).toHaveBeenCalledTimes(1) })
+    await vi.waitFor(() => {
+      expect(verifier.verify(signJwt(rotated, validClaims())).outcome).toBe('valid')
     })
   })
 
-  it('rejects a JWT whose nbf is still in the future', async () => {
-    await withLocalJwks([publicJwk], [AUD_A], async ({ verifier, issuer }) => {
-      const token = await signAccessToken(privateKey, issuer, AUD_A, {
-        nbf: Math.floor(Date.now() / 1000) + 120,
-      })
-      const result = await verifier.verify({ 'cf-access-jwt-assertion': token })
-      expect(result.outcome).toBe('invalid')
-      expect(result.reason).toBe('malformed')
+  it('keeps existing keys when a refresh fails', async () => {
+    const logs: string[] = []
+    const verifier = createJwtVerifier(configured(), {
+      now: () => NOW_MS,
+      logger: { info() {}, warn(message) { logs.push(message) } },
+      fetch: vi.fn(async () => new Response('nope', { status: 503 })),
+      initialJwks: jwks(rsa),
     })
+    await verifier.refresh()
+    expect(logs).toContain('Cloudflare Access JWKS refresh failed')
+    expect(verifier.verify(signJwt(rsa, validClaims())).outcome).toBe('valid')
+  })
+})
+
+describe('Cloudflare assertion header reader', () => {
+  it('reads node and Fetch header shapes', () => {
+    const headers = new Headers()
+    headers.set('Cf-Access-Jwt-Assertion', 'from-fetch')
+    expect(readAccessJwt(headers)).toBe('from-fetch')
+    expect(readAccessJwt({ [JWT_HEADER]: 'from-node' })).toBe('from-node')
+    expect(readAccessJwt({ 'Cf-Access-Jwt-Assertion': 'from-title' })).toBe('from-title')
+    expect(readAccessJwt({ [JWT_HEADER]: ['single'] })).toBe('single')
+    expect(readAccessJwt({ [JWT_HEADER]: ['one', 'two'] })).toBeUndefined()
+    expect(readAccessJwt({})).toBeUndefined()
   })
 })

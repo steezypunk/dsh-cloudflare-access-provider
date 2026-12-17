@@ -1,11 +1,11 @@
-import { rmSync } from 'node:fs'
+import { readFileSync, rmSync } from 'node:fs'
 import { build } from 'esbuild'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 
 const root = dirname(fileURLToPath(import.meta.url))
 const packageRoot = join(root, '..')
-const id = 'dsh-cloudflare-access'
+const { name: id } = JSON.parse(readFileSync(join(packageRoot, 'package.json'), 'utf8'))
 
 await build({
   absWorkingDir: packageRoot,
@@ -27,4 +27,3 @@ await build({
 // tsc also emits lib/client/index.js; the runtime export is the esbuild factory.
 rmSync(join(packageRoot, 'lib/client/index.js'), { force: true })
 rmSync(join(packageRoot, 'lib/client/index.js.map'), { force: true })
-

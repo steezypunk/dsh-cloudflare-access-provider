@@ -1,10 +1,10 @@
 {
   "name": "dsh-cloudflare-access",
-  "version": "2.2.0",
-  "description": "Cloudflare Access JWT verification and remote DSH privileged authorization",
+  "version": "3.0.0",
+  "description": "Cloudflare Access authentication provider for DeepSeek Harness 0.3+",
   "type": "module",
   "license": "MIT",
-  "author": "Luawig",
+  "author": "steezypunk",
   "keywords": [
     "dsh",
     "dsh-plugin",
@@ -19,12 +19,12 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Luawig/dsh-cloudflare-access.git"
+    "url": "git+https://github.com/steezypunk/dsh-cloudflare-access.git"
   },
   "bugs": {
-    "url": "https://github.com/Luawig/dsh-cloudflare-access/issues"
+    "url": "https://github.com/steezypunk/dsh-cloudflare-access/issues"
   },
-  "homepage": "https://github.com/Luawig/dsh-cloudflare-access#readme",
+  "homepage": "https://github.com/steezypunk/dsh-cloudflare-access#readme",
   "engines": {
     "node": "^22.19.0 || >=24.0.0"
   },
@@ -50,7 +50,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.build.json && node scripts/bundle-client.mjs",
+    "build": "node scripts/clean-lib.mjs && tsc -p tsconfig.build.json && node scripts/bundle-client.mjs",
     "prepare": "node scripts/prepare.mjs",
     "prepublishOnly": "pnpm test && pnpm typecheck && node scripts/check-pack.mjs",
     "pack:check": "node scripts/check-pack.mjs",
@@ -58,18 +58,13 @@
     "test:watch": "vitest",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
-  "dependencies": {
-    "jose": "^6.1.0"
-  },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "~4.1.0",
-    "@deepseek-ai/dsh-client-connection": "^0.2.2-rc.2",
-    "@deepseek-ai/dsh-host-webserver": "^0.2.2-rc.2"
+    "@deepseek-ai/cordis": "~4.2.1",
+    "@deepseek-ai/dsh-client-connection": "^0.3.0-rc.3"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/cordis": { "optional": true },
-    "@deepseek-ai/dsh-client-connection": { "optional": true },
-    "@deepseek-ai/dsh-host-webserver": { "optional": true }
+    "@deepseek-ai/dsh-client-connection": { "optional": true }
   },
   "devDependencies": {
     "@types/node": "^22.15.0",

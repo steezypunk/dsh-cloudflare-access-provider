@@ -1,14 +1,8 @@
-/** Ordinary API JWT participation. */
-export type OrdinaryMode = 'off' | 'optional' | 'required'
-
-/** Cordis / bundle config surface. */
+/** Cloudflare Access provider configuration. */
 export interface CordisConfig {
   cloudflare?: {
     teamDomain?: string | null
-    audiences?: string[]
-  }
-  auth?: {
-    ordinary?: OrdinaryMode | string
+    audiences?: readonly string[] | string
   }
 }
 
@@ -16,22 +10,17 @@ export interface CordisConfig {
 export interface EnvLockedKeys {
   teamDomain: boolean
   audiences: boolean
-  ordinary: boolean
 }
 
 /** Runtime configuration after Env > Cordis > default merge. */
 export interface PluginConfig {
   teamDomain: string | null
   audiences: string[]
-  ordinary: OrdinaryMode
   envLocked: EnvLockedKeys
 }
 
 export const ENV_TEAM_DOMAIN = 'DSH_CF_ACCESS_TEAM_DOMAIN'
 export const ENV_AUDIENCES = 'DSH_CF_ACCESS_AUDIENCES'
-export const ENV_ORDINARY_MODE = 'DSH_CF_ACCESS_ORDINARY_MODE'
-
-const ORDINARY_MODES = new Set<OrdinaryMode>(['off', 'optional', 'required'])
 
 function envPresent(env: NodeJS.Dict<string>, name: string): boolean {
   return Object.prototype.hasOwnProperty.call(env, name)
@@ -56,17 +45,11 @@ function normalizeTeamDomain(raw: string | null | undefined): string | null {
 
 function parseAudiences(raw: string | readonly string[] | undefined): string[] {
   if (raw === undefined) return []
-  const parts = typeof raw === 'string' ? raw.split(',') : [...raw]
-  return parts.map(part => part.trim()).filter(part => part.length > 0)
-}
-
-function parseOrdinary(raw: string | undefined, source: string): OrdinaryMode {
-  if (raw === undefined || raw.trim() === '') return 'off'
-  const value = raw.trim() as OrdinaryMode
-  if (!ORDINARY_MODES.has(value)) {
-    throw new Error(`${source} must be one of off | optional | required, got ${JSON.stringify(raw)}`)
-  }
-  return value
+  const parts = typeof raw === 'string' ? raw.split(',') : Array.isArray(raw) ? [...raw] : []
+  return parts
+    .filter((part): part is string => typeof part === 'string')
+    .map(part => part.trim())
+    .filter(part => part.length > 0)
 }
 
 /**
@@ -79,7 +62,6 @@ export function resolveConfig(
 ): PluginConfig {
   const teamLocked = envPresent(env, ENV_TEAM_DOMAIN)
   const audiencesLocked = envPresent(env, ENV_AUDIENCES)
-  const ordinaryLocked = envPresent(env, ENV_ORDINARY_MODE)
 
   const teamDomain = teamLocked
     ? normalizeTeamDomain(env[ENV_TEAM_DOMAIN])
@@ -89,23 +71,17 @@ export function resolveConfig(
     ? parseAudiences(env[ENV_AUDIENCES])
     : parseAudiences(cordis.cloudflare?.audiences)
 
-  const ordinary = ordinaryLocked
-    ? parseOrdinary(env[ENV_ORDINARY_MODE], ENV_ORDINARY_MODE)
-    : parseOrdinary(cordis.auth?.ordinary, 'auth.ordinary')
-
   return {
     teamDomain,
     audiences,
-    ordinary,
     envLocked: {
       teamDomain: teamLocked,
       audiences: audiencesLocked,
-      ordinary: ordinaryLocked,
     },
   }
 }
 
-/** Whether remote privileged APIs can be authorized (fail closed when false). */
+/** Whether Cloudflare Access JWTs can be authenticated (fail closed when false). */
 export function isCloudflareConfigured(config: PluginConfig): boolean {
   return config.teamDomain !== null && config.audiences.length > 0
 }
@@ -115,7 +91,7 @@ export function issuerOf(config: PluginConfig): string | null {
   return config.teamDomain
 }
 
-/** JWKS URL derived from team domain. */
+/** JWKS URL derived from the team domain. */
 export function jwksUrlOf(config: PluginConfig): string | null {
   if (config.teamDomain === null) return null
   return `${config.teamDomain}/cdn-cgi/access/certs`

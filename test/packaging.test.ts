@@ -17,10 +17,13 @@ describe('dsh plugin manifest', () => {
     expect(pkg.files).toEqual(expect.arrayContaining(['lib', 'cordis.patch.yml', 'README.md', 'LICENSE']))
     expect(pkg.keywords).toContain('dsh-plugin')
     expect(pkg.publishConfig.access).toBe('public')
-    expect(pkg.peerDependencies['@deepseek-ai/dsh-host-webserver']).toBe('^0.2.2-rc.2')
-    expect(pkg.peerDependencies['@deepseek-ai/dsh-client-connection']).toBe('^0.2.2-rc.2')
-    expect(pkg.peerDependencies['@deepseek-ai/cordis']).toBe('~4.1.0')
-    expect(pkg.peerDependencies['@deepseek-ai/dsh-host-apiproxy']).toBeUndefined()
+    expect(pkg.peerDependencies['@deepseek-ai/dsh-client-connection']).toBe('^0.3.0-rc.3')
+    expect(pkg.peerDependencies['@deepseek-ai/cordis']).toBe('~4.2.1')
+    expect(pkg.peerDependencies['@deepseek-ai/dsh-host-webserver']).toBeUndefined()
+    expect(pkg.dependencies).toBeUndefined()
+    expect(pkg.version).toBe('3.0.0')
+    expect(pkg.author).toBe('steezypunk')
+    expect(pkg.repository.url).toContain('github.com/steezypunk/dsh-cloudflare-access')
   })
 
   it('inserts the installed package name as a stable bundle row', () => {
