@@ -23,7 +23,7 @@ describe('dsh plugin manifest', () => {
     expect(pkg.dependencies).toBeUndefined()
     expect(pkg.version).toBe('3.0.0')
     expect(pkg.author).toBe('steezypunk')
-    expect(pkg.repository.url).toContain('github.com/steezypunk/dsh-cloudflare-access')
+    expect(pkg.repository.url).toContain('github.com/steezypunk/dsh-cloudflare-access-provider')
   })
 
   it('inserts the installed package name as a stable bundle row', () => {

@@ -19,12 +19,12 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/steezypunk/dsh-cloudflare-access.git"
+    "url": "git+https://github.com/steezypunk/dsh-cloudflare-access-provider.git"
   },
   "bugs": {
-    "url": "https://github.com/steezypunk/dsh-cloudflare-access/issues"
+    "url": "https://github.com/steezypunk/dsh-cloudflare-access-provider/issues"
   },
-  "homepage": "https://github.com/steezypunk/dsh-cloudflare-access#readme",
+  "homepage": "https://github.com/steezypunk/dsh-cloudflare-access-provider#readme",
   "engines": {
     "node": "^22.19.0 || >=24.0.0"
   },

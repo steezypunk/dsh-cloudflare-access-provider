@@ -43,4 +43,4 @@ dsh-cloudflare-access
 
 ## Reporting
 
-If you believe you have found a vulnerability, open a private security advisory on [steezypunk/dsh-cloudflare-access](https://github.com/steezypunk/dsh-cloudflare-access/security/advisories/new). Do not file a public issue with a working exploit.
+If you believe you have found a vulnerability, open a private security advisory on [steezypunk/dsh-cloudflare-access-provider](https://github.com/steezypunk/dsh-cloudflare-access-provider/security/advisories/new). Do not file a public issue with a working exploit.

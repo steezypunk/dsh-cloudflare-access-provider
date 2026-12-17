@@ -37,7 +37,7 @@ dsh plugin --profile web add dsh-cloudflare-access
 Or pin a Git commit:
 
 ```sh
-dsh plugin --profile web add github:steezypunk/dsh-cloudflare-access#<full-40-char-sha>
+dsh plugin --profile web add github:steezypunk/dsh-cloudflare-access-provider#<full-40-char-sha>
 ```
 
 The Git tree ships committed `lib/index.js` and `lib/client.js`, so installation does not need TypeScript or esbuild.
